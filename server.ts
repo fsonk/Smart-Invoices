@@ -68,10 +68,17 @@ function parseAiError(err: unknown): { status: number; message: string } {
       message: "The assistant backend is not configured with an API key yet. Please check Settings > Secrets.",
     };
   }
+  if (msg.includes("free tier is not available") || msg.includes("billing")) {
+    return {
+      status: 403,
+      message:
+        "Cloud AI requires billing to be enabled on this project. Use Local Engine for instant offline receipt parsing and monthly totals, or connect Local Ollama.",
+    };
+  }
   if (msg.includes("403") || msg.includes("PERMISSION_DENIED") || msg.includes("API_KEY_INVALID")) {
     return {
       status: 403,
-      message: "API access was rejected. Please verify the API key in Settings > Secrets.",
+      message: "Cloud AI access was rejected. Please verify the API key in Settings > Secrets.",
     };
   }
   if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {

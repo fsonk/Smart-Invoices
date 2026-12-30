@@ -7,14 +7,23 @@ import {
   PlusCircle,
   Loader2,
   X,
+  Paperclip,
+  Undo2,
 } from "lucide-react";
 import type { AnalyticsSummary, ChatMessage, ExtractedFields } from "../types/invoice";
+import { runLocalAssistant } from "../utils/localInvoiceAssistant";
+import { formatCurrency } from "../utils/invoiceEngine";
 
 interface QwenChatProps {
   analytics: AnalyticsSummary;
   messages: ChatMessage[];
   onMessagesChange: (messages: ChatMessage[]) => void;
-  onAddExtractedFromChat: (rawText: string, extracted: ExtractedFields) => void;
+  onAddExtractedFromChat: (
+    rawText: string,
+    extracted: ExtractedFields,
+    fileName?: string
+  ) => { id: string; status: "valid" | "invalid"; label: string };
+  onDeleteRecord: (id: string) => void;
   pendingPrompt?: string | null;
   onConsumePendingPrompt?: () => void;
   variant?: "page" | "drawer";
@@ -22,10 +31,10 @@ interface QwenChatProps {
 }
 
 const SUGGESTED_PROMPTS = [
-  "Summarize spending by month and highlight the highest month.",
-  "Which vendors account for the most spending?",
-  "Are there any arithmetic mismatches in my uploaded receipts?",
-  "Extract JSON from this receipt:\nCafe Rio\nDate: 2026-04-02\nLatte x2 $9.50\nTotal: $9.50",
+  "Total for February 2026",
+  "Summarize spending by month",
+  "Show audit mismatches",
+  "Add receipt:\nVendor: Cafe Bloom\nDate: 2026-04-02\nItems: Latte x2, Croissant x1\nTotal: $18.50",
 ];
 
 function buildContextPayload(analytics: AnalyticsSummary) {
@@ -105,6 +114,7 @@ export default function QwenChat({
   messages,
   onMessagesChange,
   onAddExtractedFromChat,
+  onDeleteRecord,
   pendingPrompt,
   onConsumePendingPrompt,
   variant = "page",
@@ -113,12 +123,15 @@ export default function QwenChat({
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [engineMode, setEngineMode] = useState<"cloud" | "ollama">("cloud");
+  const [engineMode, setEngineMode] = useState<"local" | "ollama" | "cloud">("local");
+  const [autoSaveReceipts, setAutoSaveReceipts] = useState(true);
   const [ollamaModel, setOllamaModel] = useState("qwen2.5");
   const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
+  const [undoneIds, setUndoneIds] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({
@@ -135,14 +148,27 @@ export default function QwenChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt]);
 
-  async function sendMessage(textOverride?: string) {
+  function handleFileAttach(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.trim()) {
+        void sendMessage(reader.result.trim(), file.name);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  }
+
+  async function sendMessage(textOverride?: string, attachedFileName?: string) {
     const text = (textOverride ?? input).trim();
     if (!text || isLoading) return;
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
-      content: text,
+      content: attachedFileName ? `[File: ${attachedFileName}]\n${text}` : text,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
@@ -154,9 +180,34 @@ export default function QwenChat({
 
     try {
       let replyText = "";
-      const invoiceContext = buildContextPayload(analytics);
+      let linkedRecordId: string | undefined;
+      let linkedRecordStatus: "valid" | "invalid" | undefined;
+      let linkedRecordLabel: string | undefined;
 
-      if (engineMode === "ollama") {
+      if (engineMode === "local") {
+        const result = runLocalAssistant(text, analytics);
+        replyText = result.reply;
+
+        if (result.extractedReceipt && autoSaveReceipts) {
+          const added = onAddExtractedFromChat(
+            result.extractedReceipt.rawText,
+            result.extractedReceipt.fields,
+            attachedFileName
+          );
+          linkedRecordId = added.id;
+          linkedRecordStatus = added.status;
+          linkedRecordLabel = added.label;
+
+          if (added.status === "valid") {
+            const newGrandTotal =
+              analytics.totalSpend + (result.extractedReceipt.fields.amount ?? 0);
+            replyText += `\n\nSaved directly to your **Clean Ledger**. Updated grand total: **${formatCurrency(newGrandTotal)}**.`;
+          } else {
+            replyText += `\n\nLogged to your **Invalid Error Log** so your monthly totals stay accurate.`;
+          }
+        }
+      } else if (engineMode === "ollama") {
+        const invoiceContext = buildContextPayload(analytics);
         const systemContent = `You are Qwen Assistant for the Smart Invoice & Expense Extractor project. Answer using this JSON dataset:\n${JSON.stringify(
           invoiceContext
         )}\nWhen given raw receipt text, return structured JSON with vendor, date (YYYY-MM-DD), amount, and category inside a \`\`\`json code block.`;
@@ -177,7 +228,7 @@ export default function QwenChat({
 
         if (!response.ok) {
           throw new Error(
-            `Ollama returned HTTP ${response.status}. Confirm Ollama is running with OLLAMA_ORIGINS allowed.`
+            `Ollama returned HTTP ${response.status}. Confirm Ollama is running locally with CORS enabled.`
           );
         }
         const data = (await response.json()) as {
@@ -188,6 +239,7 @@ export default function QwenChat({
           throw new Error("Ollama returned an empty response.");
         }
       } else {
+        const invoiceContext = buildContextPayload(analytics);
         const response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -209,18 +261,17 @@ export default function QwenChat({
         role: "assistant",
         content: replyText,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        linkedRecordId,
+        linkedRecordStatus,
+        linkedRecordLabel,
       };
       onMessagesChange([...nextMessages, assistantMsg]);
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : "Unable to reach the Qwen assistant right now.";
-      setError(
-        engineMode === "ollama"
-          ? `${msg} You can switch back to Hosted Assistant to continue immediately.`
-          : msg
-      );
+          : "Unable to complete that request right now.";
+      setError(`${msg} Switch to "Local Engine" for instant receipt parsing and totals.`);
     } finally {
       setIsLoading(false);
     }
@@ -237,6 +288,11 @@ export default function QwenChat({
     setAddedIds((prev) => ({ ...prev, [blockKey]: true }));
   }
 
+  function handleUndoRecord(msgId: string, recordId: string) {
+    onDeleteRecord(recordId);
+    setUndoneIds((prev) => ({ ...prev, [msgId]: true }));
+  }
+
   const isDrawer = variant === "drawer";
 
   return (
@@ -244,7 +300,7 @@ export default function QwenChat({
       className={`flex flex-col bg-white ${
         isDrawer
           ? "h-full"
-          : "border border-slate-200 rounded-xl h-[calc(100vh-12rem)] min-h-[540px]"
+          : "border border-slate-200 rounded-xl h-[calc(100vh-12rem)] min-h-[560px]"
       }`}
     >
       {/* Chat Toolbar */}
@@ -252,24 +308,27 @@ export default function QwenChat({
         <div>
           <h2 className="text-base font-semibold text-slate-900">Qwen Assistant</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Ask about your {analytics.validRecords.length} valid invoices or paste raw receipt text for JSON extraction
+            Post receipts or upload .txt/.csv files to update totals ·{" "}
+            <span className="font-mono tabular-nums text-slate-700">
+              {analytics.validRecords.length} valid ({formatCurrency(analytics.totalSpend)})
+            </span>
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg">
             <button
               onClick={() => {
-                setEngineMode("cloud");
+                setEngineMode("local");
                 setError(null);
               }}
               className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                engineMode === "cloud"
+                engineMode === "local"
                   ? "bg-white text-slate-900 shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              Built-in
+              Local Engine
             </button>
             <button
               onClick={() => {
@@ -283,6 +342,19 @@ export default function QwenChat({
               }`}
             >
               Local Ollama
+            </button>
+            <button
+              onClick={() => {
+                setEngineMode("cloud");
+                setError(null);
+              }}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                engineMode === "cloud"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Cloud AI
             </button>
           </div>
           {messages.length > 0 && (
@@ -309,7 +381,24 @@ export default function QwenChat({
         </div>
       </div>
 
-      {/* Optional Local Ollama config bar */}
+      {/* Mode helper bar */}
+      {engineMode === "local" && (
+        <div className="px-5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <span className="text-slate-600">
+            Instant receipt parser &amp; live monthly totals (works offline, no billing required).
+          </span>
+          <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoSaveReceipts}
+              onChange={(e) => setAutoSaveReceipts(e.target.checked)}
+              className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+            />
+            <span>Auto-save posted receipts</span>
+          </label>
+        </div>
+      )}
+
       {engineMode === "ollama" && (
         <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-3 text-xs shrink-0">
           <label className="flex items-center gap-1.5 text-slate-600">
@@ -331,7 +420,7 @@ export default function QwenChat({
             />
           </label>
           <span className="text-slate-500">
-            Connects directly to your local Ollama server when running on your laptop.
+            Connects directly to Ollama running on your laptop.
           </span>
         </div>
       )}
@@ -339,13 +428,13 @@ export default function QwenChat({
       {/* Messages */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
         {messages.length === 0 ? (
-          <div className="max-w-xl mx-auto py-8 space-y-6">
+          <div className="max-w-xl mx-auto py-6 space-y-5">
             <div className="space-y-1.5">
               <h3 className="text-base font-semibold text-slate-900">
-                Ready to analyze your invoices
+                Post receipts &amp; ask for any monthly total
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Ask spending questions across your {analytics.validRecords.length} loaded receipts, verify math discrepancies, or paste raw invoice text to extract structured JSON and add it straight to the ledger.
+                Paste raw receipt text, attach a <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">.txt</code>/<code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">.csv</code> file, or ask questions like &ldquo;Total for February 2026&rdquo;, &ldquo;Office spend&rdquo;, or &ldquo;Show audit mismatches&rdquo;.
               </p>
             </div>
             <div className="grid grid-cols-1 gap-2">
@@ -375,7 +464,7 @@ export default function QwenChat({
                 <span>{msg.timestamp}</span>
               </div>
               <div
-                className={`max-w-[88%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+                className={`max-w-[90%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
                   msg.role === "user"
                     ? "bg-teal-700 text-white whitespace-pre-wrap"
                     : "bg-slate-50 border border-slate-200 text-slate-800"
@@ -384,14 +473,43 @@ export default function QwenChat({
                 {msg.role === "user" ? (
                   msg.content
                 ) : (
-                  <SafeMarkdown
-                    text={msg.content}
-                    messageId={msg.id}
-                    copiedId={copiedId}
-                    addedIds={addedIds}
-                    onCopy={handleCopy}
-                    onAddJson={handleAddJson}
-                  />
+                  <>
+                    <SafeMarkdown
+                      text={msg.content}
+                      messageId={msg.id}
+                      copiedId={copiedId}
+                      addedIds={addedIds}
+                      hideAddButton={Boolean(msg.linkedRecordId)}
+                      onCopy={handleCopy}
+                      onAddJson={handleAddJson}
+                    />
+                    {msg.linkedRecordId && (
+                      <div className="mt-3 pt-2.5 border-t border-slate-200 flex items-center justify-between gap-3 text-xs">
+                        <span
+                          className={
+                            undoneIds[msg.id]
+                              ? "text-slate-500"
+                              : msg.linkedRecordStatus === "valid"
+                                ? "text-teal-700 font-medium"
+                                : "text-rose-700 font-medium"
+                          }
+                        >
+                          {undoneIds[msg.id]
+                            ? "Removed from ledger"
+                            : `Saved: ${msg.linkedRecordLabel}`}
+                        </span>
+                        {!undoneIds[msg.id] && (
+                          <button
+                            onClick={() => handleUndoRecord(msg.id, msg.linkedRecordId!)}
+                            className="inline-flex items-center gap-1 text-slate-600 hover:text-rose-700 transition-colors cursor-pointer"
+                          >
+                            <Undo2 className="w-3.5 h-3.5" />
+                            Undo
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -404,27 +522,69 @@ export default function QwenChat({
             <span>
               {engineMode === "ollama"
                 ? `Waiting for local ${ollamaModel}...`
-                : "Analyzing invoices..."}
+                : engineMode === "cloud"
+                  ? "Calling Cloud AI..."
+                  : "Processing..."}
             </span>
           </div>
         )}
 
         {error && (
-          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-            {error}
+          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 space-y-2">
+            <p>{error}</p>
+            {engineMode !== "local" && (
+              <button
+                onClick={() => {
+                  setEngineMode("local");
+                  setError(null);
+                }}
+                className="font-semibold text-teal-800 underline underline-offset-2 cursor-pointer"
+              >
+                Switch to Local Engine
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Composer */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendMessage();
-        }}
-        className="p-4 border-t border-slate-200 shrink-0"
-      >
-        <div className="flex items-end gap-2">
+      {/* Composer with quick-query pills & file attach */}
+      <div className="border-t border-slate-200 shrink-0">
+        <div className="px-4 pt-3 flex items-center gap-1.5 overflow-x-auto">
+          {["Monthly summary", "Jan 2026 total", "Feb 2026 total", "Mar 2026 total", "By category"].map(
+            (quick) => (
+              <button
+                key={quick}
+                type="button"
+                onClick={() => void sendMessage(quick)}
+                className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200/70 rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                {quick}
+              </button>
+            )
+          )}
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendMessage();
+          }}
+          className="p-4 pt-2.5 flex items-end gap-2"
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".txt,.csv,text/plain,text/csv"
+            onChange={handleFileAttach}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Upload .txt or .csv receipt file"
+            className="inline-flex items-center justify-center w-11 h-[62px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
+          >
+            <Paperclip className="w-4 h-4" />
+          </button>
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -435,7 +595,7 @@ export default function QwenChat({
               }
             }}
             rows={2}
-            placeholder="Ask a question about expenses or paste raw receipt text..."
+            placeholder="Paste a receipt to add it, or ask e.g. 'Total for February 2026'..."
             className="flex-1 resize-none px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
           />
           <button
@@ -446,8 +606,8 @@ export default function QwenChat({
             <Send className="w-4 h-4" />
             <span className="hidden sm:inline">Send</span>
           </button>
-        </div>
-      </form>
+        </form>
+      </div>
     </div>
   );
 }
@@ -457,6 +617,7 @@ function SafeMarkdown({
   messageId,
   copiedId,
   addedIds,
+  hideAddButton,
   onCopy,
   onAddJson,
 }: {
@@ -464,6 +625,7 @@ function SafeMarkdown({
   messageId: string;
   copiedId: string | null;
   addedIds: Record<string, boolean>;
+  hideAddButton?: boolean;
   onCopy: (id: string, content: string) => void;
   onAddJson: (key: string, jsonText: string, fields: ExtractedFields) => void;
 }) {
@@ -491,7 +653,7 @@ function SafeMarkdown({
               <div className="px-3 py-1.5 bg-slate-800 flex items-center justify-between text-[11px] text-slate-300">
                 <span className="font-mono">{lang || "text"}</span>
                 <div className="flex items-center gap-2">
-                  {parsedInvoice && (
+                  {parsedInvoice && !hideAddButton && (
                     <button
                       onClick={() => onAddJson(blockKey, code, parsedInvoice)}
                       disabled={Boolean(addedIds[blockKey])}
@@ -537,7 +699,11 @@ function SafeMarkdown({
               return (
                 <p
                   key={lineIdx}
-                  className={isBullet ? "pl-3.5 relative before:content-['•'] before:absolute before:left-0 before:text-slate-400" : ""}
+                  className={
+                    isBullet
+                      ? "pl-3.5 relative before:content-['•'] before:absolute before:left-0 before:text-slate-400"
+                      : ""
+                  }
                 >
                   {renderInlineFormatting(content)}
                 </p>

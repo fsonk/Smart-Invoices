@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import { Upload, X, Loader2, CheckCircle2, XCircle } from "lucide-react";
-import type { ExtractedFields, InvoiceRecord } from "../types/invoice";
+import { Upload, X, CheckCircle2, XCircle } from "lucide-react";
+import type { InvoiceRecord } from "../types/invoice";
 import { validateInvoiceRecord } from "../utils/invoiceEngine";
+import { parseRawInvoiceText } from "../utils/localInvoiceAssistant";
 
 interface UploadModalProps {
   isOpen: boolean;
@@ -12,7 +13,6 @@ interface UploadModalProps {
 export default function UploadModal({ isOpen, onClose, onAddRecord }: UploadModalProps) {
   const [fileName, setFileName] = useState("invoice_new.txt");
   const [rawText, setRawText] = useState("");
-  const [isExtracting, setIsExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<InvoiceRecord | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -34,52 +34,21 @@ export default function UploadModal({ isOpen, onClose, onAddRecord }: UploadModa
     reader.readAsText(file);
   }
 
-  async function handleExtract() {
-    if (!rawText.trim() || isExtracting) return;
-    setIsExtracting(true);
+  function handleExtract() {
+    if (!rawText.trim()) return;
     setError(null);
-    setPreview(null);
-
     try {
-      const response = await fetch("/api/extract", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          rawText: rawText.trim(),
-          fileName: fileName.trim() || "invoice_new.txt",
-        }),
-      });
-
-      const data = (await response.json()) as {
-        extracted?: ExtractedFields;
-        error?: string;
-      };
-      if (!response.ok || !data.extracted) {
-        throw new Error(data.error || "Extraction failed.");
-      }
-
+      const fields = parseRawInvoiceText(rawText.trim());
       const validated = validateInvoiceRecord({
         id: `custom-${Date.now()}`,
         fileName: fileName.trim() || "invoice_new.txt",
         rawText: rawText.trim(),
-        extracted: {
-          vendor: data.extracted.vendor ?? null,
-          date: data.extracted.date ?? null,
-          amount:
-            typeof data.extracted.amount === "number" ? data.extracted.amount : null,
-          category: data.extracted.category ?? null,
-          reference: data.extracted.reference ?? null,
-          items: data.extracted.items ?? null,
-          auditNote: data.extracted.auditNote ?? null,
-        },
+        extracted: fields,
         createdAt: new Date().toISOString(),
       });
-
       setPreview(validated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to extract invoice fields.");
-    } finally {
-      setIsExtracting(false);
+      setError(err instanceof Error ? err.message : "Failed to parse invoice fields.");
     }
   }
 
@@ -213,12 +182,11 @@ export default function UploadModal({ isOpen, onClose, onAddRecord }: UploadModa
           </button>
           {!preview ? (
             <button
-              onClick={() => void handleExtract()}
-              disabled={!rawText.trim() || isExtracting}
+              onClick={handleExtract}
+              disabled={!rawText.trim()}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer"
             >
-              {isExtracting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {isExtracting ? "Extracting JSON..." : "Extract & Validate"}
+              Extract &amp; Validate
             </button>
           ) : (
             <button

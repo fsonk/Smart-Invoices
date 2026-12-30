@@ -95,6 +95,9 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   timestamp: string;
+  linkedRecordId?: string;
+  linkedRecordStatus?: "valid" | "invalid";
+  linkedRecordLabel?: string;
 }
 
 export interface TeamFeature {

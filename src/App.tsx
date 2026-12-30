@@ -140,15 +140,30 @@ export default function App() {
     }
   }
 
-  function handleAddFromChat(jsonText: string, fields: ExtractedFields) {
+  function handleAddFromChat(
+    rawText: string,
+    fields: ExtractedFields,
+    fileName?: string
+  ): { id: string; status: "valid" | "invalid"; label: string } {
+    const cleanFileName =
+      fileName?.trim() || `qwen_extract_${customRecords.length + 1}.txt`;
     const newRecord = validateInvoiceRecord({
       id: `chat-${Date.now()}`,
-      fileName: `qwen_extract_${customRecords.length + 1}.txt`,
-      rawText: jsonText,
+      fileName: cleanFileName,
+      rawText,
       extracted: fields,
       createdAt: new Date().toISOString(),
     });
     handleAddRecord(newRecord);
+    return {
+      id: newRecord.id,
+      status: newRecord.status,
+      label: `${newRecord.extracted.vendor ?? cleanFileName} · ${
+        typeof newRecord.extracted.amount === "number"
+          ? formatCurrency(newRecord.extracted.amount)
+          : "No amount"
+      }`,
+    };
   }
 
   function handleDeleteRecord(id: string) {
@@ -363,6 +378,7 @@ export default function App() {
               messages={chatMessages}
               onMessagesChange={setChatMessages}
               onAddExtractedFromChat={handleAddFromChat}
+              onDeleteRecord={handleDeleteRecord}
               pendingPrompt={pendingPrompt}
               onConsumePendingPrompt={() => setPendingPrompt(null)}
               variant="page"
@@ -384,6 +400,7 @@ export default function App() {
               messages={chatMessages}
               onMessagesChange={setChatMessages}
               onAddExtractedFromChat={handleAddFromChat}
+              onDeleteRecord={handleDeleteRecord}
               pendingPrompt={pendingPrompt}
               onConsumePendingPrompt={() => setPendingPrompt(null)}
               variant="drawer"

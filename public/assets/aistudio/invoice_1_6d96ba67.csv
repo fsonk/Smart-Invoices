@@ -1,0 +1,10 @@
+=== FILE: invoice_01.txt ===
+RECEIPT: 7742-9921
+VENDOR: Caffe Latte Co.
+DATE: 2026-01-05
+ITEMS:
+Espresso Latte x2 @ $3.50
+Cinnamon Roll x1 @ $4.20
+SUBTOTAL: 11.20
+TAX (7%): 0.78
+TOTAL AMOUNT PAID: $11.98

@@ -1,0 +1,10 @@
+=== FILE: invoice_04.txt ===
+Office Depot Purchase Order
+Vendor: Office Depot
+Invoice #: PO-99382
+DATE: 2026-02-10
+Items:
+- A4 Reams x 20 @ $5.50
+- Ballpoint Pens (Blue) x 2 @ $1.20
+TOTAL CHARGES: 111.40
+CATEGORY: Office

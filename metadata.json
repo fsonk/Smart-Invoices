@@ -1,0 +1,6 @@
+{
+  "name": "Smart Invoice & Expense Extractor",
+  "description": "Visual expense analytics dashboard, invoice validation pipeline, and interactive Qwen assistant for structured receipt extraction.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
